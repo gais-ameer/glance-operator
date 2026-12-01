@@ -90,6 +90,7 @@ type GlanceTestData struct {
 	Instance                    types.NamespacedName
 	CinderName                  types.NamespacedName
 	GlanceSingle                types.NamespacedName
+	GlanceSingleNetworkPolicy   types.NamespacedName
 	GlanceEdge                  types.NamespacedName
 	GlanceInternal              types.NamespacedName
 	GlanceExternal              types.NamespacedName
@@ -143,6 +144,10 @@ func GetGlanceTestData(glanceName types.NamespacedName) GlanceTestData {
 		GlanceSingle: types.NamespacedName{
 			Namespace: glanceName.Namespace,
 			Name:      fmt.Sprintf("%s-default-single", glanceName.Name),
+		},
+		GlanceSingleNetworkPolicy: types.NamespacedName{
+			Namespace: glanceName.Namespace,
+			Name:      fmt.Sprintf("%s-default-single-network-policy", glanceName.Name),
 		},
 		GlanceEdge: types.NamespacedName{
 			Namespace: glanceName.Namespace,

@@ -65,6 +65,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -103,6 +104,7 @@ func (r *GlanceReconciler) GetLogger(ctx context.Context) logr.Logger {
 // glance service account permissions that are needed to grant permission to the above
 // +kubebuilder:rbac:groups="security.openshift.io",resourceNames=privileged;hostmount-anyuid;nonroot-v2,resources=securitycontextconstraints,verbs=use
 // +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;update;patch;delete;
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rabbitmq.openstack.org,resources=transporturls,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile reconcile Glance requests
@@ -187,6 +189,7 @@ func (r *GlanceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res
 		condition.UnknownCondition(condition.RoleReadyCondition, condition.InitReason, condition.RoleReadyInitMessage),
 		condition.UnknownCondition(condition.RoleBindingReadyCondition, condition.InitReason, condition.RoleBindingReadyInitMessage),
 		condition.UnknownCondition(condition.CronJobReadyCondition, condition.InitReason, condition.CronJobReadyInitMessage),
+		condition.UnknownCondition(condition.NetworkPolicyReadyCondition, condition.InitReason, condition.NetworkPolicyReadyInitMessage),
 	)
 
 	// Add NotificationBusInstance condition if configured
@@ -314,6 +317,7 @@ func (r *GlanceReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manage
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&batchv1.Job{}).
 		Owns(&batchv1.CronJob{}).
+		Owns(&networkingv1.NetworkPolicy{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&rbacv1.Role{}).
@@ -592,6 +596,28 @@ func (r *GlanceReconciler) reconcileInit(
 	}
 	instance.Status.Conditions.MarkTrue(condition.DBSyncReadyCondition, condition.DBSyncReadyMessage)
 	// run Glance db sync - end
+
+	// create NetworkPolicy - allow communication between glance pods
+	glancePeersNetworkPolicy := glance.GlancePeersNetworkPolicy(instance)
+	ctrlResult, err = glancePeersNetworkPolicy.CreateOrPatch(ctx, helper)
+	if err != nil {
+		instance.Status.Conditions.Set(condition.FalseCondition(
+			condition.NetworkPolicyReadyCondition,
+			condition.ErrorReason,
+			condition.SeverityWarning,
+			condition.NetworkPolicyReadyErrorMessage,
+			err.Error()))
+		return ctrlResult, err
+	} else if (ctrlResult != ctrl.Result{}) {
+		instance.Status.Conditions.Set(condition.FalseCondition(
+			condition.NetworkPolicyReadyCondition,
+			condition.RequestedReason,
+			condition.SeverityInfo,
+			condition.NetworkPolicyReadyRunningMessage))
+		return ctrlResult, nil
+	}
+	instance.Status.Conditions.MarkTrue(condition.NetworkPolicyReadyCondition, condition.NetworkPolicyReadyMessage)
+	// create NetworkPolicy - end
 
 	// when job passed, mark NetworkAttachmentsReadyCondition ready, because we
 	// pass NADs as serviceAnnotation to glance-dbsync job

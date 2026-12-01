@@ -69,6 +69,7 @@ import (
 	mariadbv1 "github.com/openstack-k8s-operators/mariadb-operator/api/v1beta1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	k8s_errors "k8s.io/apimachinery/pkg/api/errors"
 )
 
@@ -95,6 +96,7 @@ func (r *GlanceAPIReconciler) GetLogger(ctx context.Context) logr.Logger {
 // +kubebuilder:rbac:groups=apps,resources=statefulsets/status,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;update;patch;delete;
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;
 // +kubebuilder:rbac:groups=keystone.openstack.org,resources=keystoneapis,verbs=get;list;watch;
 // +kubebuilder:rbac:groups=keystone.openstack.org,resources=keystoneendpoints,verbs=get;list;watch;create;update;patch;delete;
@@ -177,6 +179,7 @@ func (r *GlanceAPIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		condition.UnknownCondition(glancev1.CinderCondition, condition.InitReason, glancev1.CinderInitMessage),
 		condition.UnknownCondition(condition.MemcachedReadyCondition, condition.InitReason, condition.MemcachedReadyInitMessage),
 		condition.UnknownCondition(condition.CreateServiceReadyCondition, condition.InitReason, condition.CreateServiceReadyInitMessage),
+		condition.UnknownCondition(condition.NetworkPolicyReadyCondition, condition.InitReason, condition.NetworkPolicyReadyInitMessage),
 		condition.UnknownCondition(condition.InputReadyCondition, condition.InitReason, condition.InputReadyInitMessage),
 		condition.UnknownCondition(condition.ServiceConfigReadyCondition, condition.InitReason, condition.ServiceConfigReadyInitMessage),
 		condition.UnknownCondition(condition.DeploymentReadyCondition, condition.InitReason, condition.DeploymentReadyInitMessage),
@@ -400,6 +403,7 @@ func (r *GlanceAPIReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Man
 		For(&glancev1.GlanceAPI{}).
 		Owns(&keystonev1.KeystoneEndpoint{}).
 		Owns(&corev1.Service{}).
+		Owns(&networkingv1.NetworkPolicy{}).
 		Owns(&corev1.Secret{}).
 		Owns(&appsv1.StatefulSet{}).
 		Watches(&corev1.Secret{},
@@ -697,8 +701,30 @@ func (r *GlanceAPIReconciler) reconcileInit(
 
 	// expose service - end
 
+	// create NetworkPolicy - allow communication between glance and other openstack services
+	glanceNetworkPolicy := glanceapi.GlanceToServicesNetworkPolicy(instance, serviceLabels)
+	ctrlResult, err := glanceNetworkPolicy.CreateOrPatch(ctx, helper)
+	if err != nil {
+		instance.Status.Conditions.Set(condition.FalseCondition(
+			condition.NetworkPolicyReadyCondition,
+			condition.ErrorReason,
+			condition.SeverityWarning,
+			condition.NetworkPolicyReadyErrorMessage,
+			err.Error()))
+		return ctrlResult, err
+	} else if (ctrlResult != ctrl.Result{}) {
+		instance.Status.Conditions.Set(condition.FalseCondition(
+			condition.NetworkPolicyReadyCondition,
+			condition.RequestedReason,
+			condition.SeverityInfo,
+			condition.NetworkPolicyReadyRunningMessage))
+		return ctrlResult, nil
+	}
+	instance.Status.Conditions.MarkTrue(condition.NetworkPolicyReadyCondition, condition.NetworkPolicyReadyMessage)
+	// create NetworkPolicy - end
+
 	// Create/Patch the KeystoneEndpoints
-	ctrlResult, err := r.ensureKeystoneEndpoints(ctx, helper, instance, serviceLabels)
+	ctrlResult, err = r.ensureKeystoneEndpoints(ctx, helper, instance, serviceLabels)
 	if err != nil {
 		instance.Status.Conditions.MarkFalse(
 			condition.KeystoneEndpointReadyCondition,

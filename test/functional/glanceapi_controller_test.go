@@ -29,6 +29,7 @@ import (
 	memcachedv1 "github.com/openstack-k8s-operators/infra-operator/apis/memcached/v1beta1"
 	topologyv1 "github.com/openstack-k8s-operators/infra-operator/apis/topology/v1beta1"
 	keystonev1 "github.com/openstack-k8s-operators/keystone-operator/api/v1beta1"
+	"github.com/openstack-k8s-operators/lib-common/modules/common"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/clusterdns"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/condition"
 	"github.com/openstack-k8s-operators/lib-common/modules/common/pod"
@@ -42,7 +43,10 @@ import (
 	. "github.com/openstack-k8s-operators/lib-common/modules/common/test/helpers"
 	mariadbv1 "github.com/openstack-k8s-operators/mariadb-operator/api/v1beta1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 )
 
 var _ = Describe("Glanceapi controller", func() {
@@ -141,6 +145,55 @@ var _ = Describe("Glanceapi controller", func() {
 				condition.InputReadyCondition,
 				corev1.ConditionTrue,
 			)
+		})
+		It("creates a scoped NetworkPolicy for the Glance API pods", func() {
+			th.ExpectCondition(
+				glanceTest.GlanceSingle,
+				ConditionGetterFunc(GlanceAPIConditionGetter),
+				condition.NetworkPolicyReadyCondition,
+				corev1.ConditionTrue,
+			)
+
+			instance := GetGlanceAPI(glanceTest.GlanceSingle)
+			expectedLabels := map[string]string{
+				common.AppSelector:       glance.ServiceName,
+				common.ComponentSelector: glance.Component,
+				glance.GlanceAPIName:     fmt.Sprintf("%s-%s-%s", glance.ServiceName, instance.APIName(), instance.Spec.APIType),
+				common.OwnerSelector:     instance.Name,
+			}
+
+			policy := &networkingv1.NetworkPolicy{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, glanceTest.GlanceSingleNetworkPolicy, policy)).To(Succeed())
+			}, timeout, interval).Should(Succeed())
+
+			Expect(policy.Spec.PodSelector.MatchLabels).To(Equal(expectedLabels))
+			Expect(policy.Spec.PolicyTypes).To(ConsistOf(networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress))
+
+			// Egress: GlanceToServicesNetworkPolicy only covers traffic to other
+			// OpenStack services - glance-wide and generic-infra rules now live in
+			// glance.GlancePeersNetworkPolicy/glance.OpenstackOperatorNetworkPolicy
+			// instead, so only the Barbican rule is expected here.
+			Expect(policy.Spec.Egress).To(ConsistOf(networkingv1.NetworkPolicyEgressRule{
+				To: []networkingv1.NetworkPolicyPeer{{
+					PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"component": "barbican-api", "service": "barbican"}},
+				}},
+				Ports: []networkingv1.NetworkPolicyPort{
+					{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(9311))},
+				},
+			}))
+
+			// Ingress: a single rule on port 9292, fanning out across the other
+			// OpenStack services that call into glance-api. No self-referencing
+			// glance peer here either - see glance.GlancePeersNetworkPolicy.
+			Expect(policy.Spec.Ingress).To(HaveLen(1))
+			Expect(policy.Spec.Ingress[0].Ports).To(Equal([]networkingv1.NetworkPolicyPort{
+				{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(glance.GlanceInternalPort))},
+			}))
+			Expect(policy.Spec.Ingress[0].From).To(HaveLen(7))
+
+			Expect(policy.OwnerReferences).To(HaveLen(1))
+			Expect(policy.OwnerReferences[0].UID).To(Equal(instance.UID))
 		})
 		It("generated configs successfully", func() {
 			th.ExpectCondition(

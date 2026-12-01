@@ -1,6 +1,6 @@
 module github.com/openstack-k8s-operators/glance-operator
 
-go 1.26.3
+go 1.26.10
 
 require (
 	github.com/go-logr/logr v1.4.4
@@ -116,6 +116,9 @@ require (
 )
 
 replace github.com/openstack-k8s-operators/glance-operator/api => ./api
+
+// lib-common PR #806: networkpolicy helper package
+replace github.com/openstack-k8s-operators/lib-common/modules/common => github.com/gais-ameer/lib-common/modules/common v0.0.0-20261130161042-1a6280e91005
 
 // mschuppert: map to latest commit from release-4.20 tag
 // must consistent within modules and service operators
