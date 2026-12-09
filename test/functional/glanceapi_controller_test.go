@@ -42,6 +42,7 @@ import (
 	. "github.com/openstack-k8s-operators/lib-common/modules/common/test/helpers"
 	mariadbv1 "github.com/openstack-k8s-operators/mariadb-operator/api/v1beta1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -141,6 +142,19 @@ var _ = Describe("Glanceapi controller", func() {
 				condition.InputReadyCondition,
 				corev1.ConditionTrue,
 			)
+		})
+		It("creates the API NetworkPolicy", func() {
+			th.ExpectCondition(
+				glanceTest.GlanceSingle,
+				ConditionGetterFunc(GlanceAPIConditionGetter),
+				condition.NetworkPolicyReadyCondition,
+				corev1.ConditionTrue,
+			)
+			np := &networkingv1.NetworkPolicy{}
+			name := types.NamespacedName{Namespace: namespace, Name: glanceTest.GlanceSingle.Name + "-network-policy"}
+			Expect(k8sClient.Get(ctx, name, np)).To(Succeed())
+			Expect(metav1.IsControlledBy(np, GetGlanceAPI(glanceTest.GlanceSingle))).To(BeTrue())
+			Expect(np.Spec.PodSelector.MatchLabels).To(Equal(th.GetStatefulSet(glanceTest.GlanceSingle).Spec.Template.Labels))
 		})
 		It("generated configs successfully", func() {
 			th.ExpectCondition(
